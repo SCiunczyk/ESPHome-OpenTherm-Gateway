@@ -621,8 +621,9 @@ namespace esphome
         if (tset_rewritten && instance_->ot_->getMessageType(response) == OpenThermMessageType::WRITE_ACK)
         {
           // Echo the thermostat's requested TSet payload in WRITE_ACK so Salus never flags a setpoint mismatch
-          slave_response = OpenTherm::buildResponse(OpenThermMessageType::WRITE_ACK, OpenThermMessageID::TSet,
-                                                    original_request & 0xFFFF);
+          slave_response = instance_->slave_ot_->buildResponse( OpenThermMessageType::WRITE_ACK,
+                                                                OpenThermMessageID::TSet,
+                                                                original_request & 0xFFFF);
         }
         instance_->slave_ot_->sendResponse(slave_response);
       }
