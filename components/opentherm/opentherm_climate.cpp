@@ -40,7 +40,7 @@ climate::ClimateTraits OpenthermClimate::traits() {
   } else {
     traits.set_visual_min_temperature(5);
     traits.set_visual_max_temperature(80);
-    traits.set_visual_temperature_step(1);
+    traits.set_visual_temperature_step(0.5);
   }
   
   return traits;

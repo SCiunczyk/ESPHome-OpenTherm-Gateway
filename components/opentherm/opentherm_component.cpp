@@ -30,6 +30,8 @@ namespace esphome
     unsigned long OpenthermComponent::last_intercepted_response_ = 0;
     OpenThermMessageID OpenthermComponent::last_intercepted_id_ = static_cast<OpenThermMessageID>(0);
     bool OpenthermComponent::has_new_intercepted_response_ = false;
+    unsigned long OpenthermComponent::last_thermostat_tset_request_ = 0;
+    bool OpenthermComponent::has_new_thermostat_tset_ = false;
 
     OpenthermComponent::OpenthermComponent(uint32_t update_interval) : PollingComponent(update_interval)
     {
@@ -149,6 +151,14 @@ namespace esphome
     {
       slave_ot_->process();
 
+      // Process raw thermostat TSet request before MITM rewrite (if captured)
+      if (has_new_thermostat_tset_)
+      {
+        cached_thermostat_target_.value = decodeMessageValue(last_thermostat_tset_request_, OpenThermMessageID::TSet);
+        cached_thermostat_target_.last_update = millis();
+        has_new_thermostat_tset_ = false;
+      }
+
       // Process intercepted responses (moved from interrupt context)
       if (has_new_intercepted_response_)
       {
@@ -242,6 +252,8 @@ namespace esphome
 
       if (heating_target_temperature_sensor_ != nullptr && !std::isnan(heating_target_temp) && heating_target_temp > 0)
         heating_target_temperature_sensor_->publish_state(heating_target_temp);
+      if (thermostat_target_temperature_sensor_ != nullptr && !std::isnan(cached_thermostat_target_.value))
+        thermostat_target_temperature_sensor_->publish_state(cached_thermostat_target_.value);
       if (room_temperature_sensor_ != nullptr && !std::isnan(cached_room_temp_.value))
         room_temperature_sensor_->publish_state(cached_room_temp_.value);
       if (room_setpoint_sensor_ != nullptr && !std::isnan(cached_room_setpoint_.value))
@@ -485,6 +497,55 @@ namespace esphome
           "CH");
     }
 
+    void OpenthermComponent::set_ch_tset_override(float temperature)
+    {
+      if (std::isnan(temperature) || temperature < 5.0f || temperature > 85.0f)
+        return;
+
+      bool changed = !ch_tset_override_active_ || std::isnan(ch_tset_override_value_) ||
+                     (std::fabs(ch_tset_override_value_ - temperature) >= 0.1f);
+      ch_tset_override_value_ = temperature;
+      ch_tset_override_active_ = true;
+
+      if (heating_water_climate_ != nullptr &&
+          (std::isnan(heating_water_climate_->target_temperature) ||
+           std::fabs(heating_water_climate_->target_temperature - temperature) >= 0.1f))
+      {
+        heating_water_climate_->target_temperature = temperature;
+        heating_water_climate_->publish_state();
+      }
+
+      if (changed)
+      {
+        ESP_LOGI(TAG, "MITM in-flight CH TSet override active: %.1f°C", temperature);
+        // Proactively update cached boiler target if thermostat hasn't written within the last 5s
+        if (ot_ != nullptr && slave_ot_ != nullptr && slave_ot_->isReady() &&
+            (millis() - last_relay_ms_ > THERMOSTAT_SILENT_))
+        {
+          unsigned int data = ot_->temperatureToData(temperature);
+          unsigned long req = ot_->buildRequest(OpenThermRequestType::WRITE, OpenThermMessageID::TSet, data);
+          unsigned long resp = ot_->sendRequest(req);
+          if (isValidReply(req, resp) && ot_->isValidResponse(resp))
+          {
+            cached_heating_target_.value = decodeMessageValue(resp, OpenThermMessageID::TSet);
+            cached_heating_target_.last_update = millis();
+            if (heating_target_temperature_sensor_ != nullptr && cached_heating_target_.value > 0)
+              heating_target_temperature_sensor_->publish_state(cached_heating_target_.value);
+          }
+        }
+      }
+    }
+
+    void OpenthermComponent::clear_ch_tset_override()
+    {
+      if (ch_tset_override_active_)
+      {
+        ESP_LOGI(TAG, "MITM in-flight CH TSet override cleared (Salus passthrough restored)");
+      }
+      ch_tset_override_active_ = false;
+      ch_tset_override_value_ = NAN;
+    }
+
     float OpenthermComponent::getModulation()
     {
       return getCachedOrFetch(cached_modulation_, OpenThermMessageID::RelModLevel);
@@ -523,18 +584,48 @@ namespace esphome
       if (msg_type == OpenThermMessageType::WRITE_DATA && !instance_->checkThermostatWrite(request))
         return;
 
+      unsigned long original_request = request;
+      bool tset_rewritten = false;
+
+      // Capture raw thermostat TSet request before any in-flight MITM rewrite
+      if (id == OpenThermMessageID::TSet && msg_type == OpenThermMessageType::WRITE_DATA)
+      {
+        last_thermostat_tset_request_ = original_request;
+        has_new_thermostat_tset_ = true;
+      }
+
       // Rewrite after validation: buildRequest() recomputes parity and would hide a corrupted frame
       if (id == OpenThermMessageID::Status && msg_type == OpenThermMessageType::READ_DATA &&
           instance_->block_ch_when_off_ && instance_->heating_water_climate_ != nullptr &&
           instance_->heating_water_climate_->mode == climate::CLIMATE_MODE_OFF)
+      {
         request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::Status,
                                                (request & 0xFFFF) & ~(1u << 8));
+      }
+      else if (id == OpenThermMessageID::TSet && msg_type == OpenThermMessageType::WRITE_DATA &&
+               instance_->ch_tset_override_active_ && !std::isnan(instance_->ch_tset_override_value_) &&
+               (original_request & 0xFFFF) > 0)
+      {
+        // Only override non-zero thermostat TSet heating requests; pass 0.0 C idle setpoints through untouched
+        unsigned int override_data = instance_->ot_->temperatureToData(instance_->ch_tset_override_value_);
+        request = instance_->ot_->buildRequest(OpenThermRequestType::WRITE, OpenThermMessageID::TSet, override_data);
+        tset_rewritten = true;
+      }
 
       unsigned long response = instance_->ot_->sendRequest(request);
       bool relayed = instance_->isValidReply(request, response);
       // Not answering makes the thermostat time out and retry instead of acting on garbage
       if (relayed)
-        instance_->slave_ot_->sendResponse(response);
+      {
+        unsigned long slave_response = response;
+        if (tset_rewritten && instance_->ot_->getMessageType(response) == OpenThermMessageType::WRITE_ACK)
+        {
+          // Echo the thermostat's requested TSet payload in WRITE_ACK so Salus never flags a setpoint mismatch
+          slave_response = OpenTherm::buildResponse(OpenThermMessageType::WRITE_ACK, OpenThermMessageID::TSet,
+                                                    original_request & 0xFFFF);
+        }
+        instance_->slave_ot_->sendResponse(slave_response);
+      }
       else if (response != 0)
         instance_->rejectFrame(response, "boiler response does not match request");
       instance_->last_relay_ms_ = millis();

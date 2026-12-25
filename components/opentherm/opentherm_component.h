@@ -51,6 +51,7 @@ namespace esphome
       void set_pressure_sensor(sensor::Sensor *sensor) { pressure_sensor_ = sensor; }
       void set_modulation_sensor(sensor::Sensor *sensor) { modulation_sensor_ = sensor; }
       void set_heating_target_temperature_sensor(sensor::Sensor *sensor) { heating_target_temperature_sensor_ = sensor; }
+      void set_thermostat_target_temperature_sensor(sensor::Sensor *sensor) { thermostat_target_temperature_sensor_ = sensor; }
       void set_room_temperature_sensor(sensor::Sensor *sensor) { room_temperature_sensor_ = sensor; }
       void set_room_setpoint_sensor(sensor::Sensor *sensor) { room_setpoint_sensor_ = sensor; }
       void set_room_climate_external_sensor(sensor::Sensor *sensor) { room_climate_external_sensor_ = sensor; }
@@ -95,6 +96,10 @@ namespace esphome
       float getRoomSetpoint();
       bool setHotWaterTemperature(float temperature);
       bool setHeatingTargetTemperature(float temperature);
+      void set_ch_tset_override(float temperature);
+      void clear_ch_tset_override();
+      bool is_ch_tset_override_active() const { return ch_tset_override_active_; }
+      float get_ch_tset_override() const { return ch_tset_override_value_; }
       float getModulation();
       float getPressure();
 
@@ -125,6 +130,7 @@ namespace esphome
       sensor::Sensor *pressure_sensor_{nullptr};
       sensor::Sensor *modulation_sensor_{nullptr};
       sensor::Sensor *heating_target_temperature_sensor_{nullptr};
+      sensor::Sensor *thermostat_target_temperature_sensor_{nullptr};
       sensor::Sensor *room_temperature_sensor_{nullptr};
       sensor::Sensor *room_setpoint_sensor_{nullptr};
       sensor::Sensor *room_climate_external_sensor_{nullptr};
@@ -192,6 +198,7 @@ namespace esphome
       CachedValue cached_pressure_;
       CachedValue cached_modulation_;
       CachedValue cached_heating_target_;
+      CachedValue cached_thermostat_target_;
       CachedValue cached_dhw_temp_;
       CachedValue cached_dhw_target_;
       CachedValue cached_room_temp_;
@@ -213,6 +220,10 @@ namespace esphome
       uint32_t rejected_frames_{0};
       bool check_spare_bits_{true};
       bool block_ch_when_off_{false};
+      bool ch_tset_override_active_{false};
+      float ch_tset_override_value_{NAN};
+      static unsigned long last_thermostat_tset_request_;
+      static bool has_new_thermostat_tset_;
       bool check_response_id_{true};
       uint8_t write_confirmations_{2};
       // Last WRITE data passed to the boiler, keyed by data-id << 8 (| TSP index for data-id 11)

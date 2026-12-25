@@ -42,6 +42,7 @@ CONF_EXHAUST_TEMPERATURE = "exhaust_temperature"
 CONF_PRESSURE = "pressure"
 CONF_MODULATION = "modulation"
 CONF_HEATING_TARGET_TEMPERATURE = "heating_target_temperature"
+CONF_THERMOSTAT_TARGET_TEMPERATURE = "thermostat_target_temperature"
 CONF_ROOM_TEMPERATURE = "room_temperature"
 CONF_ROOM_SETPOINT = "room_setpoint"
 CONF_HOT_WATER_CLIMATE = "hot_water_climate"
@@ -158,6 +159,12 @@ CONFIG_SCHEMA = cv.Schema({
         state_class=STATE_CLASS_MEASUREMENT,
     ),
     cv.Optional(CONF_HEATING_TARGET_TEMPERATURE): sensor.sensor_schema(
+        unit_of_measurement=UNIT_CELSIUS,
+        accuracy_decimals=1,
+        device_class=DEVICE_CLASS_TEMPERATURE,
+        state_class=STATE_CLASS_MEASUREMENT,
+    ),
+    cv.Optional(CONF_THERMOSTAT_TARGET_TEMPERATURE): sensor.sensor_schema(
         unit_of_measurement=UNIT_CELSIUS,
         accuracy_decimals=1,
         device_class=DEVICE_CLASS_TEMPERATURE,
@@ -300,6 +307,10 @@ async def to_code(config):
     if CONF_HEATING_TARGET_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_HEATING_TARGET_TEMPERATURE])
         cg.add(var.set_heating_target_temperature_sensor(sens))
+
+    if CONF_THERMOSTAT_TARGET_TEMPERATURE in config:
+        sens = await sensor.new_sensor(config[CONF_THERMOSTAT_TARGET_TEMPERATURE])
+        cg.add(var.set_thermostat_target_temperature_sensor(sens))
     
     if CONF_ROOM_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_ROOM_TEMPERATURE])
