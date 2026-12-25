@@ -100,6 +100,8 @@ namespace esphome
       void clear_ch_tset_override();
       bool is_ch_tset_override_active() const { return ch_tset_override_active_; }
       float get_ch_tset_override() const { return ch_tset_override_value_; }
+      void set_ch_demand_blocked(bool blocked);
+      bool is_ch_demand_blocked() const { return ch_demand_blocked_; }
       float getModulation();
       float getPressure();
 
@@ -220,6 +222,7 @@ namespace esphome
       uint32_t rejected_frames_{0};
       bool check_spare_bits_{true};
       bool block_ch_when_off_{false};
+      bool ch_demand_blocked_{false};
       bool ch_tset_override_active_{false};
       float ch_tset_override_value_{NAN};
       float ch_tset_override_min_active_{20.0f};

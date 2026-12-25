@@ -348,9 +348,8 @@ static void ch_tset_override_rewrites_active_demand_and_preserves_idle_tset()
   gw.component.set_thermostat_target_temperature_sensor(&therm_target);
   gw.start();
 
-  gw.component.set_ch_tset_override(36.5f); // default min_active_tset = 20.0 C
+  gw.component.set_ch_tset_override(36.5f);
 
-  // Active thermostat demand (80.0 C = 0x5000) is rewritten to 36.5 C (0x2480) for boiler, echoed as 80.0 C to thermostat
   bus.clear();
   fake_millis += 1000;
   OpenthermComponent::processRequest(frame(WRITE_DATA, 1, 0x5000), OpenThermResponseStatus::SUCCESS);
@@ -362,7 +361,6 @@ static void ch_tset_override_rewrites_active_demand_and_preserves_idle_tset()
   CHECK(boiler_target.state == 36.5f);
   CHECK(therm_target.state == 80.0f);
 
-  // Idle / frost-protection TSet below threshold (0.0 C and 10.0 C = 0x0A00) passes through unmodified
   for (uint16_t idle_data : {uint16_t{0x0000}, uint16_t{0x0A00}})
   {
     bus.clear();
@@ -372,7 +370,6 @@ static void ch_tset_override_rewrites_active_demand_and_preserves_idle_tset()
     CHECK(bus.to_thermostat == std::vector<unsigned long>{frame(WRITE_ACK, 1, idle_data)});
   }
 
-  // Clearing override restores transparent passthrough
   gw.component.clear_ch_tset_override();
   bus.clear();
   fake_millis += 1000;
@@ -380,9 +377,32 @@ static void ch_tset_override_rewrites_active_demand_and_preserves_idle_tset()
   CHECK(bus.to_boiler == std::vector<unsigned long>{frame(WRITE_DATA, 1, 0x5000)});
 }
 
+static void programmatic_ch_demand_block_is_independent_of_manual_climate_mode()
+{
+  ClimateGateway gw(climate::CLIMATE_MODE_HEAT);
+
+  // 1. Climate HEAT + programmatic block false -> CH_Enable passes (0x0300)
+  CHECK(gw.forwards(frame(READ_DATA, 0, 0x0300)));
+
+  // 2. Climate stays HEAT, programmatic block true -> CH_Enable cleared (0x0200), climate mode stays HEAT!
+  gw.component.set_ch_demand_blocked(true);
+  CHECK(gw.relay(frame(READ_DATA, 0, 0x0300)) == std::vector<unsigned long>{frame(READ_DATA, 0, 0x0200)});
+  CHECK(gw.heating.mode == climate::CLIMATE_MODE_HEAT);
+
+  // 3. User sets manual Climate OFF while programmatic block clears -> Manual OFF still acts as master inhibit!
+  gw.heating.mode = climate::CLIMATE_MODE_OFF;
+  gw.component.set_ch_demand_blocked(false);
+  CHECK(gw.relay(frame(READ_DATA, 0, 0x0300)) == std::vector<unsigned long>{frame(READ_DATA, 0, 0x0200)});
+
+  // 4. User returns manual Climate to HEAT while programmatic block is false -> CH_Enable passes again!
+  gw.heating.mode = climate::CLIMATE_MODE_HEAT;
+  CHECK(gw.forwards(frame(READ_DATA, 0, 0x0300)));
+}
+
 int main()
 {
   ch_tset_override_rewrites_active_demand_and_preserves_idle_tset();
+  programmatic_ch_demand_block_is_independent_of_manual_climate_mode();
   normal_traffic_is_never_rejected();
   single_corrupt_tsp_write_is_held_and_discarded();
   repeated_write_is_forwarded_on_confirmation();

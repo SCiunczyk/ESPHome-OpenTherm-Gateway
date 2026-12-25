@@ -549,6 +549,15 @@ namespace esphome
       ch_tset_override_value_ = NAN;
     }
 
+    void OpenthermComponent::set_ch_demand_blocked(bool blocked)
+    {
+      if (ch_demand_blocked_ != blocked)
+      {
+        ch_demand_blocked_ = blocked;
+        ESP_LOGI(TAG, "Programmatic CH demand block %s", blocked ? "enabled" : "cleared");
+      }
+    }
+
     float OpenthermComponent::getModulation()
     {
       return getCachedOrFetch(cached_modulation_, OpenThermMessageID::RelModLevel);
@@ -597,10 +606,13 @@ namespace esphome
         has_new_thermostat_tset_ = true;
       }
 
+      const bool climate_manual_off = instance_->block_ch_when_off_ &&
+                                      instance_->heating_water_climate_ != nullptr &&
+                                      instance_->heating_water_climate_->mode == climate::CLIMATE_MODE_OFF;
+
       // Rewrite after validation: buildRequest() recomputes parity and would hide a corrupted frame
       if (id == OpenThermMessageID::Status && msg_type == OpenThermMessageType::READ_DATA &&
-          instance_->block_ch_when_off_ && instance_->heating_water_climate_ != nullptr &&
-          instance_->heating_water_climate_->mode == climate::CLIMATE_MODE_OFF)
+          (climate_manual_off || instance_->ch_demand_blocked_))
       {
         request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::Status,
                                                (request & 0xFFFF) & ~(1u << 8));
