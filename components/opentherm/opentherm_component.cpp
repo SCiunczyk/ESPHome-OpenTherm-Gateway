@@ -720,7 +720,9 @@ namespace esphome
         // Expected once per key after boot; later, a new key points to a corrupted frame
         ESP_LOGW(TAG, "Thermostat WRITE to new data-id %u: 0x%04X", id, data);
       else if (!unchanged)
+      {
         ESP_LOGD(TAG, "Thermostat WRITE data-id %u: 0x%04X -> 0x%04X", id, known->second, data);
+      }
       thermostat_writes_[key] = data;
       return true;
     }
