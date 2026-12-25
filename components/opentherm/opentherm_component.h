@@ -96,7 +96,7 @@ namespace esphome
       float getRoomSetpoint();
       bool setHotWaterTemperature(float temperature);
       bool setHeatingTargetTemperature(float temperature);
-      void set_ch_tset_override(float temperature);
+      void set_ch_tset_override(float temperature, float min_active_tset = 20.0f);
       void clear_ch_tset_override();
       bool is_ch_tset_override_active() const { return ch_tset_override_active_; }
       float get_ch_tset_override() const { return ch_tset_override_value_; }
@@ -222,6 +222,7 @@ namespace esphome
       bool block_ch_when_off_{false};
       bool ch_tset_override_active_{false};
       float ch_tset_override_value_{NAN};
+      float ch_tset_override_min_active_{20.0f};
       static unsigned long last_thermostat_tset_request_;
       static bool has_new_thermostat_tset_;
       bool check_response_id_{true};

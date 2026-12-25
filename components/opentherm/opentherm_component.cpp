@@ -151,7 +151,7 @@ namespace esphome
     {
       slave_ot_->process();
 
-      // Process raw thermostat TSet request before MITM rewrite (if captured)
+      // Decode raw upstream thermostat TSet request captured prior to gateway override
       if (has_new_thermostat_tset_)
       {
         cached_thermostat_target_.value = decodeMessageValue(last_thermostat_tset_request_, OpenThermMessageID::TSet);
@@ -497,7 +497,7 @@ namespace esphome
           "CH");
     }
 
-    void OpenthermComponent::set_ch_tset_override(float temperature)
+    void OpenthermComponent::set_ch_tset_override(float temperature, float min_active_tset)
     {
       if (std::isnan(temperature) || temperature < 5.0f || temperature > 85.0f)
         return;
@@ -505,6 +505,8 @@ namespace esphome
       bool changed = !ch_tset_override_active_ || std::isnan(ch_tset_override_value_) ||
                      (std::fabs(ch_tset_override_value_ - temperature) >= 0.1f);
       ch_tset_override_value_ = temperature;
+      if (!std::isnan(min_active_tset) && min_active_tset >= 0.0f)
+        ch_tset_override_min_active_ = min_active_tset;
       ch_tset_override_active_ = true;
 
       if (heating_water_climate_ != nullptr &&
@@ -517,8 +519,9 @@ namespace esphome
 
       if (changed)
       {
-        ESP_LOGI(TAG, "MITM in-flight CH TSet override active: %.1f°C", temperature);
-        // Proactively update cached boiler target if thermostat hasn't written within the last 5s
+        ESP_LOGI(TAG, "CH TSet override active: %.1f°C (active demand threshold: %.1f°C)",
+                 temperature, ch_tset_override_min_active_);
+        // Proactively push TSet to boiler only when upstream thermostat bus has been silent
         if (ot_ != nullptr && slave_ot_ != nullptr && slave_ot_->isReady() &&
             (millis() - last_relay_ms_ > THERMOSTAT_SILENT_))
         {
@@ -540,7 +543,7 @@ namespace esphome
     {
       if (ch_tset_override_active_)
       {
-        ESP_LOGI(TAG, "MITM in-flight CH TSet override cleared (Salus passthrough restored)");
+        ESP_LOGI(TAG, "CH TSet override cleared (transparent thermostat passthrough restored)");
       }
       ch_tset_override_active_ = false;
       ch_tset_override_value_ = NAN;
@@ -587,7 +590,7 @@ namespace esphome
       unsigned long original_request = request;
       bool tset_rewritten = false;
 
-      // Capture raw thermostat TSet request before any in-flight MITM rewrite
+      // Record raw upstream thermostat TSet (Data-ID 1) before any gateway setpoint rewrite
       if (id == OpenThermMessageID::TSet && msg_type == OpenThermMessageType::WRITE_DATA)
       {
         last_thermostat_tset_request_ = original_request;
@@ -604,9 +607,9 @@ namespace esphome
       }
       else if (id == OpenThermMessageID::TSet && msg_type == OpenThermMessageType::WRITE_DATA &&
                instance_->ch_tset_override_active_ && !std::isnan(instance_->ch_tset_override_value_) &&
-               (original_request & 0xFFFF) > 0)
+               instance_->ot_->getFloat(original_request) >= instance_->ch_tset_override_min_active_)
       {
-        // Only override non-zero thermostat TSet heating requests; pass 0.0 C idle setpoints through untouched
+        // Rewrite active heating TSet requests while passing idle / frost-protection setpoints untouched
         unsigned int override_data = instance_->ot_->temperatureToData(instance_->ch_tset_override_value_);
         request = instance_->ot_->buildRequest(OpenThermRequestType::WRITE, OpenThermMessageID::TSet, override_data);
         tset_rewritten = true;
@@ -620,10 +623,10 @@ namespace esphome
         unsigned long slave_response = response;
         if (tset_rewritten && instance_->ot_->getMessageType(response) == OpenThermMessageType::WRITE_ACK)
         {
-          // Echo the thermostat's requested TSet payload in WRITE_ACK so Salus never flags a setpoint mismatch
-          slave_response = instance_->slave_ot_->buildResponse( OpenThermMessageType::WRITE_ACK,
-                                                                OpenThermMessageID::TSet,
-                                                                original_request & 0xFFFF);
+          // Echo the upstream thermostat's requested TSet payload in WRITE_ACK per OpenTherm gateway convention
+          slave_response = instance_->slave_ot_->buildResponse(OpenThermMessageType::WRITE_ACK,
+                                                               OpenThermMessageID::TSet,
+                                                               original_request & 0xFFFF);
         }
         instance_->slave_ot_->sendResponse(slave_response);
       }

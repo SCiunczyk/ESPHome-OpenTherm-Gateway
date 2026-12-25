@@ -338,8 +338,51 @@ static void climate_off_survives_reboot()
   fake_preferences.clear();
 }
 
+
+static void ch_tset_override_rewrites_active_demand_and_preserves_idle_tset()
+{
+  Gateway gw;
+  sensor::Sensor boiler_target;
+  sensor::Sensor therm_target;
+  gw.component.set_heating_target_temperature_sensor(&boiler_target);
+  gw.component.set_thermostat_target_temperature_sensor(&therm_target);
+  gw.start();
+
+  gw.component.set_ch_tset_override(36.5f); // default min_active_tset = 20.0 C
+
+  // Active thermostat demand (80.0 C = 0x5000) is rewritten to 36.5 C (0x2480) for boiler, echoed as 80.0 C to thermostat
+  bus.clear();
+  fake_millis += 1000;
+  OpenthermComponent::processRequest(frame(WRITE_DATA, 1, 0x5000), OpenThermResponseStatus::SUCCESS);
+  CHECK(bus.to_boiler == std::vector<unsigned long>{frame(WRITE_DATA, 1, 0x2480)});
+  CHECK(bus.to_thermostat == std::vector<unsigned long>{frame(WRITE_ACK, 1, 0x5000)});
+
+  gw.component.loop();
+  gw.component.update();
+  CHECK(boiler_target.state == 36.5f);
+  CHECK(therm_target.state == 80.0f);
+
+  // Idle / frost-protection TSet below threshold (0.0 C and 10.0 C = 0x0A00) passes through unmodified
+  for (uint16_t idle_data : {uint16_t{0x0000}, uint16_t{0x0A00}})
+  {
+    bus.clear();
+    fake_millis += 1000;
+    OpenthermComponent::processRequest(frame(WRITE_DATA, 1, idle_data), OpenThermResponseStatus::SUCCESS);
+    CHECK(bus.to_boiler == std::vector<unsigned long>{frame(WRITE_DATA, 1, idle_data)});
+    CHECK(bus.to_thermostat == std::vector<unsigned long>{frame(WRITE_ACK, 1, idle_data)});
+  }
+
+  // Clearing override restores transparent passthrough
+  gw.component.clear_ch_tset_override();
+  bus.clear();
+  fake_millis += 1000;
+  OpenthermComponent::processRequest(frame(WRITE_DATA, 1, 0x5000), OpenThermResponseStatus::SUCCESS);
+  CHECK(bus.to_boiler == std::vector<unsigned long>{frame(WRITE_DATA, 1, 0x5000)});
+}
+
 int main()
 {
+  ch_tset_override_rewrites_active_demand_and_preserves_idle_tset();
   normal_traffic_is_never_rejected();
   single_corrupt_tsp_write_is_held_and_discarded();
   repeated_write_is_forwarded_on_confirmation();
