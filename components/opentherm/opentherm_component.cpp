@@ -226,7 +226,15 @@ namespace esphome
                                       ? getCachedOrFetch(cached_exhaust_temp_, OpenThermMessageID::Texhaust)
                                       : NAN;
       float pressure = pressure_sensor_ != nullptr ? getPressure() : NAN;
-      float modulation = modulation_sensor_ != nullptr ? getModulation() : NAN;
+      float modulation = NAN;
+      if (modulation_sensor_ != nullptr)
+      {
+        float raw_mod = getModulation();
+        if (last_status_response_ != 0 && !is_flame_on)
+          modulation = 0.0f;
+        else
+          modulation = raw_mod;
+      }
       float heating_target_temp = (heating_target_temperature_sensor_ != nullptr || heating_water_climate_ != nullptr)
                                       ? getHeatingTargetTemperature()
                                       : NAN;
@@ -626,6 +634,12 @@ namespace esphome
         request = instance_->ot_->buildRequest(OpenThermRequestType::WRITE, OpenThermMessageID::TSet, override_data);
         tset_rewritten = true;
       }
+      else if (id == OpenThermMessageID::RelModLevel && msg_type == OpenThermMessageType::READ_DATA &&
+               (request & 0xFFFF) != 0)
+      {
+        // OpenTherm v2.2 specifies HB=0, LB=0 on READ-DATA for Data-ID 17; clear stale upstream payload bytes
+        request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::RelModLevel, 0);
+      }
 
       unsigned long response = instance_->ot_->sendRequest(request);
       bool relayed = instance_->isValidReply(request, response);
@@ -649,6 +663,12 @@ namespace esphome
       bool valid = relayed && instance_->ot_->isValidResponse(response);
 
       ESP_LOGV(TAG, "Relayed 0x%08lX -> 0x%08lX", request, response);
+      if (id == OpenThermMessageID::RelModLevel || id == OpenThermMessageID::MaxRelModLevelSetting)
+      {
+        ESP_LOGI(TAG, "OT bus [upstream] id=%u req=0x%08lX (orig=0x%08lX) -> resp=0x%08lX (val=%.1f%%, valid=%d)",
+                 static_cast<unsigned>(id), request, original_request, response,
+                 valid ? instance_->ot_->getFloat(response) : -1.0f, valid ? 1 : 0);
+      }
 
       // Update status response (critical for binary sensors)
       if (id == OpenThermMessageID::Status && valid)
@@ -1040,6 +1060,11 @@ namespace esphome
       {
         fetch.cache->value = decodeMessageValue(response, fetch.id);
         ESP_LOGV(TAG, "Fetched msg_id %d: %.2f", static_cast<int>(fetch.id), fetch.cache->value);
+        if (fetch.id == OpenThermMessageID::RelModLevel)
+        {
+          ESP_LOGI(TAG, "OT bus [gateway]  id=17 req=0x%08lX -> resp=0x%08lX (val=%.1f%%)",
+                   request, response, fetch.cache->value);
+        }
       }
       else
       {

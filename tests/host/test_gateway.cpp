@@ -399,8 +399,50 @@ static void programmatic_ch_demand_block_is_independent_of_manual_climate_mode()
   CHECK(gw.forwards(frame(READ_DATA, 0, 0x0300)));
 }
 
+
+static void modulation_clamped_to_zero_when_flame_off_and_relmod_read_payload_sanitized()
+{
+  Gateway gw;
+  sensor::Sensor mod_sens;
+  binary_sensor::BinarySensor flame_sens;
+  gw.component.set_modulation_sensor(&mod_sens);
+  gw.component.set_flame_sensor(&flame_sens);
+  gw.start();
+
+  // Boiler echoes whatever data is in request by default in FakeBus unless overridden;
+  // verify non-zero upstream READ_DATA id=17 (0x6400 = 100%) is sanitized to 0x0000 on wire!
+  bus.boiler = [](unsigned long req) {
+    // Simulate boiler returning 25.0% (0x1900) when queried cleanly with 0x0000, or echoing 0x6400 if dirty
+    uint16_t req_data = req & 0xFFFF;
+    if (((req >> 16) & 0xFF) == 17)
+      return frame(READ_ACK, 17, req_data == 0 ? 0x1900 : req_data);
+    return frame(READ_ACK, (req >> 16) & 0xFF, req_data);
+  };
+
+  // 1. Dirty upstream READ_DATA id=17 with 0x6400 payload gets sanitized to 0x0000 -> boiler returns 25.0%
+  CHECK(gw.relay(frame(READ_DATA, 17, 0x6400)) == std::vector<unsigned long>{frame(READ_DATA, 17, 0x0000)});
+  gw.component.loop();
+
+  // 2. Status reports flame ON (bit 3 = 0x08 in slave status byte) -> publishes 25.0%
+  bus.boiler = [](unsigned long) { return frame(READ_ACK, 0, 0x000A); }; // CH active (0x02) + Flame ON (0x08)
+  gw.relay(frame(READ_DATA, 0, 0x0100));
+  gw.component.loop();
+  gw.component.update();
+  CHECK(flame_sens.state == true);
+  CHECK(mod_sens.state == 25.0f);
+
+  // 3. Status reports flame OFF (0x0000) while cached modulation still holds 25.0% -> publishes 0.0%!
+  bus.boiler = [](unsigned long) { return frame(READ_ACK, 0, 0x0000); };
+  gw.relay(frame(READ_DATA, 0, 0x0000));
+  gw.component.loop();
+  gw.component.update();
+  CHECK(flame_sens.state == false);
+  CHECK(mod_sens.state == 0.0f);
+}
+
 int main()
 {
+  modulation_clamped_to_zero_when_flame_off_and_relmod_read_payload_sanitized();
   ch_tset_override_rewrites_active_demand_and_preserves_idle_tset();
   programmatic_ch_demand_block_is_independent_of_manual_climate_mode();
   normal_traffic_is_never_rejected();
