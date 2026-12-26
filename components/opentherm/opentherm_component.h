@@ -253,7 +253,7 @@ namespace esphome
       };
       std::vector<TspParam> tsp_params_;
 
-      const unsigned long CACHE_TIMEOUT_{60000};  // 1 minute in ms
+      const unsigned long CACHE_TIMEOUT_{25000};  // 25s (< default 30s update_interval so every cycle refreshes)
       const unsigned long MIN_FETCH_INTERVAL_{5000};  // Minimum 5s between fetch requests for same sensor
       const unsigned long FETCH_WINDOW_{200};  // Own reads start at most 200ms after a relayed thermostat frame
       const unsigned long THERMOSTAT_SILENT_{3000};  // No thermostat traffic for 3s: read without waiting

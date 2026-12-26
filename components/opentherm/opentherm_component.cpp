@@ -663,12 +663,6 @@ namespace esphome
       bool valid = relayed && instance_->ot_->isValidResponse(response);
 
       ESP_LOGV(TAG, "Relayed 0x%08lX -> 0x%08lX", request, response);
-      if (id == OpenThermMessageID::RelModLevel || id == OpenThermMessageID::MaxRelModLevelSetting)
-      {
-        ESP_LOGI(TAG, "OT bus [upstream] id=%u req=0x%08lX (orig=0x%08lX) -> resp=0x%08lX (val=%.1f%%, valid=%d)",
-                 static_cast<unsigned>(id), request, original_request, response,
-                 valid ? instance_->ot_->getFloat(response) : -1.0f, valid ? 1 : 0);
-      }
 
       // Update status response (critical for binary sensors)
       if (id == OpenThermMessageID::Status && valid)
@@ -683,11 +677,13 @@ namespace esphome
         last_intercepted_id_ = id;
         has_new_intercepted_response_ = true;
       }
-      // Also cache WRITE-DATA requests (thermostat setting values)
-      else if (msg_type == OpenThermMessageType::WRITE_DATA)
+      // Cache unacknowledged WRITE-DATA requests only for thermostat-owned informational room IDs
+      // (boilers often reply UNKNOWN-DATA-ID to Tr/TrSet, whereas rejected writes to read-only
+      // boiler telemetry such as RelModLevel Data-ID 17 must never overwrite boiler sensor caches)
+      else if (msg_type == OpenThermMessageType::WRITE_DATA &&
+               (id == OpenThermMessageID::Tr || id == OpenThermMessageID::TrSet))
       {
-        // For WRITE requests, cache the REQUEST data (what thermostat wants to set)
-        last_intercepted_response_ = request; // Use request, not response
+        last_intercepted_response_ = request;
         last_intercepted_id_ = id;
         has_new_intercepted_response_ = true;
       }
@@ -1060,11 +1056,6 @@ namespace esphome
       {
         fetch.cache->value = decodeMessageValue(response, fetch.id);
         ESP_LOGV(TAG, "Fetched msg_id %d: %.2f", static_cast<int>(fetch.id), fetch.cache->value);
-        if (fetch.id == OpenThermMessageID::RelModLevel)
-        {
-          ESP_LOGI(TAG, "OT bus [gateway]  id=17 req=0x%08lX -> resp=0x%08lX (val=%.1f%%)",
-                   request, response, fetch.cache->value);
-        }
       }
       else
       {

@@ -440,8 +440,59 @@ static void modulation_clamped_to_zero_when_flame_off_and_relmod_read_payload_sa
   CHECK(mod_sens.state == 0.0f);
 }
 
+
+static void rejected_write_to_readonly_modulation_does_not_poison_cache_while_room_writes_still_cache()
+{
+  Gateway gw;
+  sensor::Sensor mod_sens;
+  sensor::Sensor room_temp_sens;
+  sensor::Sensor room_set_sens;
+  binary_sensor::BinarySensor flame_sens;
+  gw.component.set_modulation_sensor(&mod_sens);
+  gw.component.set_room_temperature_sensor(&room_temp_sens);
+  gw.component.set_room_setpoint_sensor(&room_set_sens);
+  gw.component.set_flame_sensor(&flame_sens);
+  gw.start();
+
+  // 1. Flame is ON and boiler reports genuine 62.0% modulation on READ_DATA id=17
+  bus.boiler = [](unsigned long req) {
+    uint8_t id = (req >> 16) & 0xFF;
+    OpenThermMessageType type = static_cast<OpenThermMessageType>((req >> 28) & 0x7);
+    if (id == 0)
+      return frame(READ_ACK, 0, 0x000A); // CH active + Flame ON
+    if (id == 17 && type == READ_DATA)
+      return frame(READ_ACK, 17, 0x3E00); // 62.0%
+    // Boiler rejects illegal WRITE_DATA to read-only id=17 AND unsupported room informational writes (16, 24)
+    return frame(UNKNOWN_DATA_ID, id, req & 0xFFFF);
+  };
+
+  gw.relay(frame(READ_DATA, 0, 0x0100));
+  gw.component.loop();
+  gw.relay(frame(READ_DATA, 17, 0x0000));
+  gw.component.loop();
+  gw.component.update();
+  CHECK(mod_sens.state == 62.0f);
+
+  // 2. Non-compliant thermostat sends WRITE_DATA id=17 with 100.0% (0x10116400); boiler replies UNKNOWN_DATA_ID (0x70116400)
+  gw.relay(frame(WRITE_DATA, 17, 0x6400));
+  gw.component.loop();
+  gw.component.update();
+  // Modulation cache MUST remain 62.0%, never poisoned to 100.0%!
+  CHECK(mod_sens.state == 62.0f);
+
+  // 3. Thermostat informational writes to TrSet (16) and Tr (24) replied with UNKNOWN_DATA_ID still populate room sensors
+  gw.relay(frame(WRITE_DATA, 16, 0x1500)); // 21.0 C
+  gw.component.loop();
+  gw.relay(frame(WRITE_DATA, 24, 0x1480)); // 20.5 C
+  gw.component.loop();
+  gw.component.update();
+  CHECK(room_set_sens.state == 21.0f);
+  CHECK(room_temp_sens.state == 20.5f);
+}
+
 int main()
 {
+  rejected_write_to_readonly_modulation_does_not_poison_cache_while_room_writes_still_cache();
   modulation_clamped_to_zero_when_flame_off_and_relmod_read_payload_sanitized();
   ch_tset_override_rewrites_active_demand_and_preserves_idle_tset();
   programmatic_ch_demand_block_is_independent_of_manual_climate_mode();
