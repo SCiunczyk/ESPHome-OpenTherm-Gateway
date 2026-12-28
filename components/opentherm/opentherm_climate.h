@@ -24,8 +24,15 @@ namespace esphome
       void control(const climate::ClimateCall &call) override;
 
       void set_target_temperature_callback(std::function<bool(float)> callback) { target_temperature_setter_ = callback; }
+      void set_mode_callback(std::function<void(climate::ClimateMode)> callback) { mode_setter_ = callback; }
       void set_climate_type(ClimateType type) { climate_type_ = type; }
       void set_read_only(bool read_only) { read_only_ = read_only; }
+      void set_supports_auto_mode(bool supports_auto) {
+        supports_auto_mode_ = supports_auto;
+        if (supports_auto) {
+          this->mode = climate::CLIMATE_MODE_AUTO;
+        }
+      }
       void set_persist_mode(bool persist) { persist_mode_ = persist; }
       ClimateType get_climate_type() const { return climate_type_; }
 
@@ -40,9 +47,11 @@ namespace esphome
     protected:
       float default_target_temperature_{0};
       std::function<bool(float)> target_temperature_setter_;
+      std::function<void(climate::ClimateMode)> mode_setter_;
       ClimateType climate_type_{};
       bool target_temperature_initialized_{false};
       bool read_only_{false};
+      bool supports_auto_mode_{false};
       bool persist_mode_{false};
       ESPPreferenceObject mode_pref_;
     };

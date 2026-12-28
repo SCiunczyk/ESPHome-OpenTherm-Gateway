@@ -85,6 +85,32 @@ namespace esphome
                                                                 { return this->setHeatingTargetTemperature(temperature); });
       }
 
+      if (room_climate_ != nullptr)
+      {
+        room_climate_->set_target_temperature_callback([this](float temperature)
+                                                       {
+                                                         this->set_room_setpoint_override(temperature);
+                                                         return true;
+                                                       });
+        room_climate_->set_mode_callback([this](climate::ClimateMode mode)
+                                         {
+                                           if (mode == climate::CLIMATE_MODE_AUTO)
+                                           {
+                                             this->clear_room_setpoint_override();
+                                           }
+                                           else if (mode == climate::CLIMATE_MODE_HEAT && !this->room_setpoint_override_active_)
+                                           {
+                                             float base_sp = !std::isnan(this->cached_room_setpoint_.value)
+                                                                 ? this->cached_room_setpoint_.value
+                                                                 : (this->room_climate_ != nullptr ? this->room_climate_->target_temperature : NAN);
+                                             if (!std::isnan(base_sp) && base_sp >= 5.0f)
+                                             {
+                                               this->set_room_setpoint_override(base_sp);
+                                             }
+                                           }
+                                         });
+      }
+
       // tsp_params_ is complete here, so references into it stay valid
       for (auto &tsp : tsp_params_)
       {
@@ -355,9 +381,17 @@ namespace esphome
 
         if (!std::isnan(room_temperature))
           room_climate_->current_temperature = room_temperature;
-        if (!std::isnan(cached_room_setpoint_.value))
-          room_climate_->target_temperature = cached_room_setpoint_.value;
-        room_climate_->action = is_central_heating_active ? climate::CLIMATE_ACTION_HEATING : climate::CLIMATE_ACTION_OFF;
+        if (room_setpoint_override_active_ && !std::isnan(room_setpoint_override_value_))
+        {
+          room_climate_->target_temperature = room_setpoint_override_value_;
+          room_climate_->mode = climate::CLIMATE_MODE_HEAT;
+        }
+        else
+        {
+          if (!std::isnan(cached_room_setpoint_.value))
+            room_climate_->target_temperature = cached_room_setpoint_.value;
+        }
+        room_climate_->action = is_central_heating_active ? climate::CLIMATE_ACTION_HEATING : climate::CLIMATE_ACTION_IDLE;
         room_climate_->publish_state();
       }
     }
@@ -566,6 +600,58 @@ namespace esphome
       }
     }
 
+    void OpenthermComponent::set_ch_demand_forced(bool forced)
+    {
+      if (ch_demand_forced_ != forced)
+      {
+        ch_demand_forced_ = forced;
+        ESP_LOGI(TAG, "Programmatic CH demand force %s", forced ? "enabled" : "cleared");
+      }
+    }
+
+    void OpenthermComponent::set_room_setpoint_override(float temperature)
+    {
+      if (std::isnan(temperature) || temperature < 5.0f || temperature > 35.0f)
+        return;
+
+      room_setpoint_override_value_ = temperature;
+      room_setpoint_override_active_ = true;
+      last_upstream_room_setpoint_ = cached_room_setpoint_.value;
+      ESP_LOGI(TAG, "Room setpoint override active: %.1f°C", temperature);
+
+      if (room_climate_ != nullptr)
+      {
+        room_climate_->mode = climate::CLIMATE_MODE_HEAT;
+        room_climate_->target_temperature = temperature;
+        room_climate_->publish_state();
+      }
+    }
+
+    void OpenthermComponent::clear_room_setpoint_override()
+    {
+      if (room_setpoint_override_active_)
+      {
+        ESP_LOGI(TAG, "Room setpoint override cleared (following upstream thermostat setpoint)");
+      }
+      room_setpoint_override_active_ = false;
+      room_setpoint_override_value_ = NAN;
+
+      if (room_climate_ != nullptr)
+      {
+        room_climate_->mode = climate::CLIMATE_MODE_AUTO;
+        if (!std::isnan(cached_room_setpoint_.value))
+          room_climate_->target_temperature = cached_room_setpoint_.value;
+        room_climate_->publish_state();
+      }
+    }
+
+    float OpenthermComponent::getEffectiveRoomSetpoint() const
+    {
+      if (room_setpoint_override_active_ && !std::isnan(room_setpoint_override_value_))
+        return room_setpoint_override_value_;
+      return cached_room_setpoint_.value;
+    }
+
     float OpenthermComponent::getModulation()
     {
       return getCachedOrFetch(cached_modulation_, OpenThermMessageID::RelModLevel);
@@ -619,17 +705,26 @@ namespace esphome
                                       instance_->heating_water_climate_->mode == climate::CLIMATE_MODE_OFF;
 
       // Rewrite after validation: buildRequest() recomputes parity and would hide a corrupted frame
-      if (id == OpenThermMessageID::Status && msg_type == OpenThermMessageType::READ_DATA &&
-          (climate_manual_off || instance_->ch_demand_blocked_))
+      if (id == OpenThermMessageID::Status && msg_type == OpenThermMessageType::READ_DATA)
       {
-        request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::Status,
-                                               (request & 0xFFFF) & ~(1u << 8));
+        if (climate_manual_off || (instance_->ch_demand_blocked_ && !instance_->ch_demand_forced_))
+        {
+          request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::Status,
+                                                 (request & 0xFFFF) & ~(1u << 8));
+        }
+        else if (instance_->ch_demand_forced_)
+        {
+          request = instance_->ot_->buildRequest(OpenThermRequestType::READ, OpenThermMessageID::Status,
+                                                 (request & 0xFFFF) | (1u << 8));
+        }
       }
       else if (id == OpenThermMessageID::TSet && msg_type == OpenThermMessageType::WRITE_DATA &&
+               !climate_manual_off &&
                instance_->ch_tset_override_active_ && !std::isnan(instance_->ch_tset_override_value_) &&
-               instance_->ot_->getFloat(original_request) >= instance_->ch_tset_override_min_active_)
+               (instance_->ch_demand_forced_ ||
+                instance_->ot_->getFloat(original_request) >= instance_->ch_tset_override_min_active_))
       {
-        // Rewrite active heating TSet requests while passing idle / frost-protection setpoints untouched
+        // Rewrite active (or programmatically forced) heating TSet requests while passing unforced idle setpoints untouched
         unsigned int override_data = instance_->ot_->temperatureToData(instance_->ch_tset_override_value_);
         request = instance_->ot_->buildRequest(OpenThermRequestType::WRITE, OpenThermMessageID::TSet, override_data);
         tset_rewritten = true;
@@ -860,7 +955,23 @@ namespace esphome
       if (spec != nullptr)
       {
         CachedValue &cache = this->*(spec->cache);
-        cache.value = decodeMessageValue(response, id);
+        float new_val = decodeMessageValue(response, id);
+        if (id == OpenThermMessageID::TrSet && !std::isnan(new_val) && new_val >= 5.0f)
+        {
+          if (room_setpoint_override_active_ && !std::isnan(last_upstream_room_setpoint_) &&
+              std::fabs(new_val - last_upstream_room_setpoint_) >= 0.2f)
+          {
+            ESP_LOGI(TAG, "Upstream thermostat setpoint changed (%.1f -> %.1f°C), releasing override",
+                     last_upstream_room_setpoint_, new_val);
+            cache.value = new_val;
+            cache.last_update = now;
+            last_upstream_room_setpoint_ = new_val;
+            clear_room_setpoint_override();
+            return;
+          }
+          last_upstream_room_setpoint_ = new_val;
+        }
+        cache.value = new_val;
         cache.last_update = now;
         ESP_LOGV(TAG, "Cached %s (msg_id %d): %.2f", spec->log_name, static_cast<int>(id), cache.value);
         return;

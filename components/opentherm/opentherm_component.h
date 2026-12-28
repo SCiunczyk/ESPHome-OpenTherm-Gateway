@@ -102,6 +102,13 @@ namespace esphome
       float get_ch_tset_override() const { return ch_tset_override_value_; }
       void set_ch_demand_blocked(bool blocked);
       bool is_ch_demand_blocked() const { return ch_demand_blocked_; }
+      void set_ch_demand_forced(bool forced);
+      bool is_ch_demand_forced() const { return ch_demand_forced_; }
+      void set_room_setpoint_override(float temperature);
+      void clear_room_setpoint_override();
+      bool is_room_setpoint_override_active() const { return room_setpoint_override_active_; }
+      float get_room_setpoint_override() const { return room_setpoint_override_value_; }
+      float getEffectiveRoomSetpoint() const;
       float getModulation();
       float getPressure();
 
@@ -223,6 +230,10 @@ namespace esphome
       bool check_spare_bits_{true};
       bool block_ch_when_off_{false};
       bool ch_demand_blocked_{false};
+      bool ch_demand_forced_{false};
+      bool room_setpoint_override_active_{false};
+      float room_setpoint_override_value_{NAN};
+      float last_upstream_room_setpoint_{NAN};
       bool ch_tset_override_active_{false};
       float ch_tset_override_value_{NAN};
       float ch_tset_override_min_active_{20.0f};

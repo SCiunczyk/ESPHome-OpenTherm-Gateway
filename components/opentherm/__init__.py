@@ -49,6 +49,7 @@ CONF_HOT_WATER_CLIMATE = "hot_water_climate"
 CONF_HEATING_WATER_CLIMATE = "heating_water_climate"
 CONF_BLOCK_CH_WHEN_OFF = "block_ch_when_off"
 CONF_ROOM_CLIMATE = "room_climate"
+CONF_ALLOW_SETPOINT_OVERRIDE = "allow_setpoint_override"
 CONF_CURRENT_TEMPERATURE_SENSOR = "current_temperature_sensor"
 CONF_READ_SENSORS = "read_sensors"
 CONF_MESSAGE_ID = "message_id"
@@ -264,6 +265,7 @@ CONFIG_SCHEMA = cv.Schema({
         OpenthermClimate,
     ).extend({
         cv.Optional(CONF_CURRENT_TEMPERATURE_SENSOR): cv.use_id(sensor.Sensor),
+        cv.Optional(CONF_ALLOW_SETPOINT_OVERRIDE, default=False): cv.boolean,
     }),
 }).extend(cv.COMPONENT_SCHEMA)
 
@@ -434,7 +436,9 @@ async def to_code(config):
         await cg.register_component(room_var, room_conf)
         await climate.register_climate(room_var, room_conf)
         cg.add(room_var.set_climate_type(ClimateType.ROOM))
-        cg.add(room_var.set_read_only(True))
+        allow_override = room_conf[CONF_ALLOW_SETPOINT_OVERRIDE]
+        cg.add(room_var.set_read_only(not allow_override))
+        cg.add(room_var.set_supports_auto_mode(allow_override))
         cg.add(var.register_climate(room_var))
         if CONF_CURRENT_TEMPERATURE_SENSOR in room_conf:
             ext_sensor = await cg.get_variable(room_conf[CONF_CURRENT_TEMPERATURE_SENSOR])
